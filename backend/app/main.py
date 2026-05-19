@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.health import router as health_router
+from app.auth.csrf import CSRFMiddleware
 from app.auth.router import router as auth_router
 from app.core.db import init_db, shutdown_db
 from app.core.logging import configure_logging
@@ -31,7 +32,9 @@ def create_app(init_infra: bool = True) -> FastAPI:
                 await shutdown_redis()
 
     app = FastAPI(title="ClinLit", version="0.1.0", lifespan=lifespan)
+    # Middleware applies in reverse order of registration; RequestID wraps CSRF.
     app.add_middleware(RequestIDMiddleware)
+    app.add_middleware(CSRFMiddleware)
     app.include_router(health_router)
     app.include_router(auth_router)
     return app

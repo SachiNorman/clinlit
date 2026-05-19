@@ -26,6 +26,11 @@ async def client(monkeypatch):
     app = create_app(init_infra=False)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        # Bootstrap CSRF cookie via a safe GET so subsequent POSTs pass middleware.
+        bootstrap = await ac.get("/health")
+        csrf = bootstrap.cookies["clinlit_csrf"]
+        ac.headers["X-CSRF-Token"] = csrf
+        ac.cookies.set("clinlit_csrf", csrf)
         yield ac
 
     await engine.dispose()
@@ -46,9 +51,9 @@ async def test_register_then_login_then_me(client):
         data={"username": "alice@example.com", "password": "correct horse battery staple"},
     )
     assert login.status_code == 204, login.text
-    assert "clinlit_session" in login.cookies
+    assert "clinlit_session" in client.cookies
 
-    me = await client.get("/users/me", cookies=login.cookies)
+    me = await client.get("/users/me")
     assert me.status_code == 200, me.text
     assert me.json()["email"] == "alice@example.com"
     assert me.json()["role"] == "user"
