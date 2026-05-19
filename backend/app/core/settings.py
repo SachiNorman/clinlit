@@ -1,6 +1,11 @@
-"""Application settings loaded from environment in priority order: env vars → Docker secrets → .env.local."""
+"""Application settings.
+
+Loaded from environment in priority order:
+env vars → Docker secrets → .env.local.
+"""
 
 from functools import lru_cache
+from urllib.parse import quote
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -41,9 +46,10 @@ class Settings(BaseSettings):
 
     @property
     def postgres_dsn(self) -> str:
-        pwd = self.postgres_password.get_secret_value()
+        pwd = quote(self.postgres_password.get_secret_value(), safe="")
+        user = quote(self.postgres_user, safe="")
         return (
-            f"postgresql+asyncpg://{self.postgres_user}:{pwd}"
+            f"postgresql+asyncpg://{user}:{pwd}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 

@@ -33,3 +33,20 @@ def test_settings_rejects_short_secret(monkeypatch):
 
     with pytest.raises(ValueError):
         Settings()
+
+
+def test_postgres_dsn_url_encodes_password_and_user(monkeypatch):
+    monkeypatch.setenv("POSTGRES_HOST", "db.local")
+    monkeypatch.setenv("POSTGRES_DB", "main")
+    monkeypatch.setenv("POSTGRES_USER", "user@org")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "p@ss/word+with=specials")
+    monkeypatch.setenv("SECRET_KEY", "a" * 32)
+    monkeypatch.setenv("CSRF_SECRET", "b" * 32)
+
+    s = Settings()
+
+    # Special chars must be percent-encoded so the URL parses correctly.
+    assert s.postgres_dsn == (
+        "postgresql+asyncpg://user%40org:p%40ss%2Fword%2Bwith%3Dspecials"
+        "@db.local:5432/main"
+    )
