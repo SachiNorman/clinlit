@@ -20,6 +20,9 @@ build/
 .vscode/
 *.swp
 
+# Local Claude Code state
+.claude/
+
 # OS
 .DS_Store
 Thumbs.db
