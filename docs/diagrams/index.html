@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>ClinLit Architecture Diagrams</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<style>
+  :root {
+    --bg: #0f172a;
+    --fg: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #60a5fa;
+    --card: #1e293b;
+    --border: #334155;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    margin: 0;
+    padding: 24px;
+    line-height: 1.5;
+  }
+  header {
+    max-width: 1200px;
+    margin: 0 auto 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  header p { margin: 0; color: var(--muted); font-size: 14px; }
+  nav {
+    max-width: 1200px;
+    margin: 0 auto 24px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  nav a {
+    padding: 6px 12px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--accent);
+    text-decoration: none;
+    font-size: 13px;
+  }
+  nav a:hover { background: var(--border); }
+  main {
+    max-width: 1200px;
+    margin: 0 auto;
+  }
+  section {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+  section h2 {
+    margin: 0 0 6px;
+    font-size: 18px;
+    color: var(--fg);
+  }
+  section .subtitle {
+    color: var(--muted);
+    font-size: 13px;
+    margin: 0 0 16px;
+  }
+  .diagram {
+    background: #f8fafc;
+    border-radius: 6px;
+    padding: 16px;
+    overflow-x: auto;
+  }
+  .mermaid { text-align: center; }
+  footer {
+    max-width: 1200px;
+    margin: 24px auto 0;
+    color: var(--muted);
+    font-size: 12px;
+    text-align: center;
+  }
+  .legend {
+    display: flex;
+    gap: 16px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .legend-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    border: 1px solid #94a3b8;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ClinLit — Architecture Diagrams</h1>
+  <p>Visual companion to <code>docs/superpowers/specs/2026-05-19-clinlit-architecture-design.md</code></p>
+</header>
+
+<nav>
+  <a href="#system">1. System architecture</a>
+  <a href="#dataflow">2. Main user journey (data flow)</a>
+  <a href="#modules">3. Backend modules</a>
+  <a href="#er">4. Core entities (ER, simplified)</a>
+  <a href="#prisma">5. PRISMA flow (output)</a>
+</nav>
+
+<main>
+
+<section id="system">
+  <h2>1. System architecture — processes and communication</h2>
+  <p class="subtitle">Four long-running processes in one Docker Compose stack. APScheduler runs in-process inside FastAPI (leader-elected via a Postgres advisory lock) — no separate scheduler container.</p>
+  <div class="diagram">
+    <pre class="mermaid">
+flowchart LR
+  subgraph Browser
+    React["React (Vite + TS)<br/>TanStack Query + SSE client"]
+  end
+
+  subgraph Stack["Docker Compose stack"]
+    direction TB
+    Fast["FastAPI web API<br/>+ in-process APScheduler<br/>(pg advisory lock for leader)"]
+    Workers["Dramatiq workers<br/>(horizontally scalable)"]
+    PG[("PostgreSQL<br/>single source of truth")]
+    Redis[("Redis<br/>broker + rate-limit buckets")]
+  end
+
+  subgraph External["External APIs"]
+    PubMed["NCBI E-utilities"]
+    S2["Semantic Scholar"]
+    UP["Unpaywall"]
+    CR["Crossref"]
+    EPMC["Europe PMC"]
+    LLM["Anthropic (Claude)"]
+  end
+
+  React -->|HTTPS REST + SSE| Fast
+  Fast -->|SQL| PG
+  Fast -->|enqueue| Redis
+  Redis -.->|deliver| Workers
+  Workers -->|SQL| PG
+  Workers -->|rate-limited| PubMed
+  Workers -->|rate-limited| S2
+  Workers --> UP
+  Workers --> CR
+  Workers --> EPMC
+  Workers -->|LLMClient| LLM
+
+  classDef ext fill:#fef3c7,stroke:#92400e,color:#000;
+  class PubMed,S2,UP,CR,EPMC,LLM ext;
+    </pre>
+  </div>
+</section>
+
+<section id="dataflow">
+  <h2>2. Main user journey — search to report</h2>
+  <p class="subtitle">The end-to-end flow a user follows. Each stage produces an artifact that the next stage consumes.</p>
+  <div class="diagram">
+    <pre class="mermaid">
+flowchart TB
+  A["User builds query<br/>(visual + advanced mode)<br/>→ QueryAST"]
+  B["Hit-count preview per source<br/>(synchronous)"]
+  C["Launch search<br/>→ SearchRun (Dramatiq actor)"]
+  D["SourceAdapter.search per source<br/>(rate-limited)"]
+  E["works.ingest()<br/>dedup: DOI → PMID → title hash"]
+  F["resolve_relations()<br/>Crossref + EPMC (preprint ↔ pub)"]
+  G["Works persisted with provenance<br/>(work + work_source + work_relation)"]
+  H["User creates ScreeningRound<br/>defines criteria + threshold"]
+  I["ConfidenceThresholdEngine<br/>per Work, idempotent<br/>(hash of criteria + work + model + prompt)"]
+  J["ScreeningDecision per Work<br/>+ ExclusionReason if excluded"]
+  K["IRR sampling queue<br/>(5% auto-decisions reviewed by human)"]
+  L["User creates Report<br/>research question + inclusion filter"]
+  M["AI extracts evidence table rows<br/>(source-span provenance per cell)"]
+  N["User reviews + locks evidence table"]
+  O["AI drafts sections per template<br/>grounded on locked table"]
+  P["Citation verifier<br/>every [N] checked against inclusion set"]
+  Q["User locks report"]
+  R["PRISMA snapshot generated<br/>SVG diagram rendered"]
+  S["Export: PDF / markdown /<br/>.clinlit project bundle"]
+
+  A --> B --> C --> D --> E --> F --> G --> H --> I --> J
+  J --> K
+  J --> L --> M --> N --> O --> P --> Q --> R --> S
+
+  classDef ai fill:#dbeafe,stroke:#1e40af,color:#000;
+  classDef human fill:#dcfce7,stroke:#166534,color:#000;
+  classDef io fill:#fef3c7,stroke:#92400e,color:#000;
+  class A,H,L,N,Q human;
+  class I,M,O,P ai;
+  class D,R,S io;
+    </pre>
+    <div class="legend">
+      <div class="legend-item"><span class="legend-swatch" style="background:#dcfce7"></span> Human action</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:#dbeafe"></span> AI action</div>
+      <div class="legend-item"><span class="legend-swatch" style="background:#fef3c7"></span> External I/O</div>
+    </div>
+  </div>
+</section>
+
+<section id="modules">
+  <h2>3. Backend modules — responsibilities and dependencies</h2>
+  <p class="subtitle">Each module has one responsibility. Arrows show which module imports/calls which. <code>llm</code> is the only module touching the AI SDK; <code>limits</code> is the only one knowing about money; <code>audit</code> is the only one writing to <code>audit_event</code>.</p>
+  <div class="diagram">
+    <pre class="mermaid">
+flowchart TB
+  subgraph IO["I/O layer"]
+    sources["sources<br/>(pubmed, semantic_scholar)"]
+    fulltext["fulltext<br/>(Unpaywall, EPMC OA)"]
+    llm["llm<br/>(LLMClient + Claude adapter)"]
+  end
+
+  subgraph Domain["Domain layer"]
+    query["query (AST)"]
+    works["works (ingest + dedup)"]
+    searches["searches (SavedSearch + SearchRun)"]
+    screening["screening (engines + decisions)"]
+    reports["reports (evidence + drafts + verifier)"]
+    prisma["prisma (snapshot + diagram)"]
+    projectfile[".clinlit bundle"]
+  end
+
+  subgraph Cross["Cross-cutting"]
+    auth["auth (users + CSRF)"]
+    audit["audit (event log)"]
+    limits["limits (budgets + caps)"]
+    jobs["jobs (Dramatiq + SSE)"]
+    scheduling["scheduling (APScheduler)"]
+    core["core (settings + db + http)"]
+  end
+
+  api["api (FastAPI routers)"]
+
+  api --> auth
+  api --> query
+  api --> searches
+  api --> screening
+  api --> reports
+  api --> prisma
+  api --> projectfile
+  api --> jobs
+
+  searches --> query
+  searches --> sources
+  searches --> works
+  works --> sources
+
+  screening --> works
+  screening --> llm
+  screening --> limits
+  screening --> audit
+
+  reports --> works
+  reports --> llm
+  reports --> limits
+  reports --> audit
+  reports --> screening
+
+  prisma --> reports
+  prisma --> screening
+  prisma --> searches
+
+  projectfile --> reports
+  projectfile --> screening
+  projectfile --> searches
+
+  scheduling --> searches
+  jobs --> core
+  fulltext --> works
+
+  llm --> limits
+  llm --> audit
+
+  classDef io fill:#fef3c7,stroke:#92400e,color:#000;
+  classDef domain fill:#dbeafe,stroke:#1e40af,color:#000;
+  classDef cross fill:#dcfce7,stroke:#166534,color:#000;
+  class sources,fulltext,llm io;
+  class query,works,searches,screening,reports,prisma,projectfile domain;
+  class auth,audit,limits,jobs,scheduling,core cross;
+    </pre>
+  </div>
+</section>
+
+<section id="er">
+  <h2>4. Core entities — simplified ER</h2>
+  <p class="subtitle">~25 tables total in the spec; this shows the spine. Audit + LLM + prompt versioning tables omitted for clarity (every artifact below references them).</p>
+  <div class="diagram">
+    <pre class="mermaid">
+erDiagram
+  USER ||--o{ SAVED_SEARCH : owns
+  USER ||--o{ REPORT : owns
+  USER ||--o{ USER_BUDGET : has
+
+  SAVED_SEARCH ||--o{ SEARCH_RUN : "runs (manual + scheduled)"
+  SEARCH_RUN ||--o{ WORK_SOURCE : "produces (via ingest)"
+
+  WORK ||--o{ WORK_SOURCE : "appears in"
+  WORK ||--o{ WORK_RELATION : "linked (preprint/erratum)"
+  WORK ||--o| FULL_TEXT : "has OA"
+
+  SEARCH_RUN ||--o{ SCREENING_ROUND : "screened in"
+  SCREENING_ROUND ||--o{ SCREENING_CRITERION : "uses"
+  SCREENING_ROUND ||--o{ SCREENING_DECISION : "produces"
+  SCREENING_ROUND ||--o{ EXCLUSION_REASON : "PRISMA reasons"
+  SCREENING_DECISION }o--|| WORK : "about"
+
+  SCREENING_ROUND ||--o{ REPORT : "feeds"
+  REPORT ||--|| EVIDENCE_TABLE : "has"
+  EVIDENCE_TABLE ||--o{ EVIDENCE_TABLE_ROW : "rows"
+  EVIDENCE_TABLE_ROW }o--|| WORK : "for"
+  REPORT ||--o{ REPORT_SECTION : "sections"
+  REPORT_SECTION ||--o{ SECTION_DRAFT : "versioned"
+  REPORT ||--|| PRISMA_SNAPSHOT : "snapshot on lock"
+
+  USER {
+    string email
+    string password_hash
+    string role
+  }
+  SAVED_SEARCH {
+    string name
+    jsonb query_ast
+    string_array sources
+    string schedule
+  }
+  SEARCH_RUN {
+    jsonb raw_query_per_source "PRISMA-S archive"
+    jsonb per_source_counts
+    int new_works_count
+    int dedup_count
+  }
+  WORK {
+    string doi
+    string pmid
+    string semantic_scholar_id
+    string normalized_title
+    int year
+    text abstract
+  }
+  SCREENING_ROUND {
+    string mode "single | confidence | dual"
+    int threshold
+    int criteria_version
+    int prompt_version
+    string model_version
+  }
+  SCREENING_DECISION {
+    string decision
+    string decided_by "ai | human"
+    float confidence
+    string idempotency_hash
+  }
+  REPORT {
+    text research_question
+    timestamp locked_at
+  }
+  EVIDENCE_TABLE {
+    jsonb schema
+    timestamp locked_at
+  }
+  SECTION_DRAFT {
+    int version
+    text markdown
+    jsonb citation_check
+  }
+  PRISMA_SNAPSHOT {
+    jsonb counts
+    timestamp generated_at
+  }
+    </pre>
+  </div>
+</section>
+
+<section id="prisma">
+  <h2>5. PRISMA 2020 flow — what the tool produces</h2>
+  <p class="subtitle">Auto-generated from <code>search_run</code> + <code>screening_decision</code> + <code>exclusion_reason</code> when the user locks a report. Rendered server-side as SVG, embeddable in the report.</p>
+  <div class="diagram">
+    <pre class="mermaid">
+flowchart TB
+  A["Records identified<br/>PubMed: n=____<br/>Semantic Scholar: n=____<br/>Total: n=____"]
+  B["Duplicates removed<br/>n=____"]
+  C["Records screened<br/>(title + abstract)<br/>n=____"]
+  D["Records excluded<br/>by AI: n=____<br/>by human: n=____"]
+  E["Full-text articles<br/>assessed for eligibility<br/>n=____"]
+  F["Articles excluded<br/>with reasons<br/>(grouped by code)"]
+  G["Studies included<br/>in synthesis<br/>n=____"]
+
+  A --> B --> C
+  C --> D
+  C --> E
+  E --> F
+  E --> G
+
+  classDef identified fill:#dbeafe,stroke:#1e40af,color:#000;
+  classDef screened fill:#fef3c7,stroke:#92400e,color:#000;
+  classDef included fill:#dcfce7,stroke:#166534,color:#000;
+  classDef excluded fill:#fecaca,stroke:#991b1b,color:#000;
+  class A,B identified;
+  class C,E screened;
+  class D,F excluded;
+  class G included;
+    </pre>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  Open this page in a real browser for sharper rendering. Diagrams use Mermaid.js — view source to copy any individual diagram into another tool.
+</footer>
+
+<script>
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: 'default',
+    flowchart: { useMaxWidth: true, htmlLabels: true, curve: 'basis' },
+    er: { useMaxWidth: true },
+    securityLevel: 'loose'
+  });
+</script>
+
+</body>
+</html>

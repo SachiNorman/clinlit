@@ -104,7 +104,7 @@ Four long-running processes in one Docker Compose stack (collapsed from five —
 |---|---|---|
 | `auth` | Users, sessions, roles, CSRF | `User`, `get_current_user()`, `require_admin()`, CSRF middleware |
 | `query` | Query AST, build/validate/normalize | `QueryAST`, `build_from_visual()`, `to_dict()` |
-| `sources` | Pluggable source adapters | `SourceAdapter` ABC: `count(ast) → CountResult{value, exact: bool}`, `search(ast, page) → list[SourceRecord]` |
+| `sources` | Pluggable source adapters | `SourceAdapter` ABC: `count(ast, since=None) → CountResult{value, exact: bool}`, `search(ast, page, since=None) → list[SourceRecord]` (`since` is the entry-date floor for incremental scheduled runs) |
 | `works` | Canonical `Work` storage + dedup + relation resolution | `ingest(source_records) → IngestResult{new, dup, linked}`, `resolve_relations(work) → list[WorkRelation]` |
 | `fulltext` | OA-only full-text resolver chain | `resolve(work) → FullText \| None` |
 | `searches` | `SavedSearch` + `SearchRun` orchestration | `run_search(saved_search_id) → SearchRun` (Dramatiq actor) |
@@ -192,8 +192,8 @@ prisma.render_svg(snapshot)       →  bytes (SVG diagram)
 - **`user`** — email, password_hash (Argon2), role (`user`|`admin`).
 
 ### Search domain
-- **`saved_search`** **`[v1]`** — user_id, name, query_ast (JSONB), sources (array), schedule (cron string, nullable).
-- **`search_run`** **`[v1]`** — saved_search_id, started_at, finished_at, status, **`raw_query_per_source`** (JSONB — *the PRISMA-S archive: exact string sent to each source*), **`per_source_counts`** (JSONB), total_hits, new_works_count, dedup_count.
+- **`saved_search`** **`[v1]`** — user_id, name, query_ast (JSONB), sources (array), schedule (cron string, nullable), schedule_paused_at (nullable; auto-set after 3 consecutive scheduled-run failures), last_successful_run_at (nullable; used to compute `since` for incremental runs).
+- **`search_run`** **`[v1]`** — saved_search_id, mode (`manual`|`incremental`), since (nullable timestamp used for the incremental date filter), started_at, finished_at, status, **`raw_query_per_source`** (JSONB — *the PRISMA-S archive: exact string sent to each source*), **`per_source_counts`** (JSONB), total_hits, new_works_count, dedup_count.
 
 ### Works (canonical, dedup'd)
 - **`work`** **`[v1]`** — doi, pmid, semantic_scholar_id, openalex_id (nullable), normalized_title, authors (JSONB), year, abstract, journal, publication_type, content_hash. **No `user_id`** — works are shared across users (deduped globally).
@@ -315,6 +315,29 @@ Export is a Dramatiq actor. **Import** lands in v1.1 (slot reserved in v1).
 
 ### 7.9 Inter-rater reliability sampling
 For the confidence-threshold engine, an admin-configurable percentage (default 5%) of all auto-decisions (both auto-include and auto-exclude, sampled independently to avoid bias toward either class) are flagged for sampled human review. The screening UI surfaces these in a dedicated queue; **Cohen's kappa** is computed continuously over the human-reviewed subset and displayed on the screening dashboard. Gives users evidence to calibrate the threshold.
+
+### 7.10 Incremental updates (scheduled saved searches)
+
+When a `saved_search` has a non-null `schedule` (cron expression), it runs unattended in the background. The in-process APScheduler enqueues `run_search(saved_search_id, mode='incremental')` per cron tick; Dramatiq workers execute it without blocking the UI.
+
+**Query strategy per source.** Each `SourceAdapter.search()` accepts an optional `since` parameter and ANDs a date filter onto the user's query:
+- **PubMed:** `EDAT` (entry date) range.
+- **Semantic Scholar:** `publicationDateOrYear` (and any S2-supported entry-date field if available).
+- **Fallback** for any source without reliable entry-date filtering: full re-query with full dedup against existing `work_source` rows.
+
+The `since` value is `last_successful_run.started_at - 1 day` (the 1-day overlap absorbs late-indexing). The exact filtered query string is archived in `search_run.raw_query_per_source` — PRISMA-S compliance is preserved across incremental runs.
+
+**New vs already-seen.** `works.ingest()` already returns `IngestResult{new, dup, linked}`. The UI surfaces the count as a badge on the saved-search row ("5 new since last run") and tags individual works ("new since 2026-05-12").
+
+**Auto-rescreening of new works.** If a `screening_round` exists for this saved search and is `mode='confidence'`, new works are automatically screened with the **same** `criteria_version` + `prompt_version` + `model_version` recorded on that round. Because `idempotency_hash` is content-based, re-running is safe — already-screened works produce no-op writes. If criteria, prompt, or model version has changed since the round was created, auto-screening is paused for that saved search and the user is notified to explicitly re-screen.
+
+**Budget guarding.** Same `limits.check_and_reserve()` flow as manual runs. If a scheduled run would exceed a user's monthly LLM budget or an admin cap, the job is recorded as `Job.status = paused_due_to_budget` with an in-app notification.
+
+**Failure handling.** A failed scheduled run is logged and retried on the next cron tick (no auto-retry storm within a single tick). After **3 consecutive failures** the schedule is auto-paused (`saved_search.schedule_paused_at` set) and the user notified.
+
+**Notification.** v1 ships in-app: a badge on each saved-search row and a `/recent-updates` page listing what happened across all the user's scheduled searches in the last 30 days. Email digest is v2.
+
+**UI cadence presets.** The schedule editor offers presets (Weekly Monday 6am, Monthly 1st 6am, Custom cron) over the raw cron field. Custom mode validates the cron string and shows the next 3 fire times in the user's timezone.
 
 ---
 
@@ -441,7 +464,7 @@ Per-module detailed plans will follow this design. High-level v1 sequencing:
 
 1. **Foundation** — repo scaffold, Docker Compose, auth, audit, settings, core HTTP/db/redis. (~1 week)
 2. **Query + sources + works** — Query AST, PubMed + Semantic Scholar adapters, works ingest + dedup + relation resolution. (~2 weeks)
-3. **Searches + scheduling** — SavedSearch, SearchRun orchestrator, in-process APScheduler. (~1 week)
+3. **Searches + scheduling + incremental updates** — SavedSearch, SearchRun orchestrator (manual + incremental modes with `since` filter), in-process APScheduler with pg advisory lock, auto-pause after consecutive failures. (~1.5 weeks)
 4. **Full text** — Unpaywall + EPMC OA + publisher OA chain. (~0.5 week)
 5. **LLM layer + prompt versioning + limits + budgets** — foundation for AI features. (~1 week)
 6. **Screening** — criteria, confidence-threshold engine, decision queue UI, IRR sampling. (~2 weeks)
