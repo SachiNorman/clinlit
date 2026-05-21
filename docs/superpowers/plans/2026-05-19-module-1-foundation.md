@@ -25,7 +25,7 @@
 | 12. Backend Dockerfile | DONE | CMD uses `uvicorn --factory app.main:create_app` |
 | 13. Docker Compose stack | DONE | web + postgres + redis with healthchecks |
 | 14. README + setup docs | DONE | |
-| 15. Full test suite + smoke test | PARTIAL | Test suite (19 tests) green; **live `docker compose up` + curl smoke test DEFERRED** — Docker daemon not running on dev machine |
+| 15. Full test suite + smoke test | DONE | 19 tests green; live `docker compose up` smoke test PASSED 2026-05-19 (see below) |
 
 ### Key deviations from the literal plan (all reviewed & justified)
 1. **`pyproject.toml`** gained `[tool.hatch.build.targets.wheel] packages = ["app"]` and `asyncio_default_fixture_loop_scope = "session"`.
@@ -40,9 +40,17 @@
 - **Critical (fixed):** middleware order was inverted (CSRF 403s lacked `X-Request-ID`) → swapped so RequestID wraps CSRF, + regression test. Cookies had `secure=False` hard-coded → now `environment == "production"`.
 - **Important (fixed):** `0001_baseline.py` GUID→`sa.Uuid`; `shutdown_db` now resets `_session_factory`.
 
+### Live smoke test (2026-05-19) — PASSED
+Ran `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build` against Docker 29.3.1:
+- Both migrations applied cleanly against real Postgres 16: `-> 0001 baseline: users`, `0001 -> 0002 audit_events`.
+- `/health` → 200 `{"status":"ok"}` with `X-Request-ID`; supplied `X-Request-ID` echoed back.
+- `/ready` → 200 `{"status":"ready"}` (real PG + Redis reachable).
+- Auth flow: register → 201, login → 204 (session cookie set), `/users/me` → 200 (`role: user`).
+- POST without CSRF token → 403.
+- Stack torn down with `docker compose down -v`; local `.env` removed.
+
 ### Outstanding (carry into Module 2)
-- [ ] **Run `docker compose up` + the Task 15 live smoke test** once a Docker daemon is available (register/login/`/users/me`, `/ready` hitting real PG+Redis, `alembic upgrade head` applying both migrations cleanly).
-- [ ] **Exercise migrations against real Postgres** (hand-written; only validated against SQLite via `Base.metadata.create_all` so far). Add a CI job running `alembic upgrade head` on a throwaway PG.
+- [ ] **Add a CI job** running `alembic upgrade head` on a throwaway PG service container (migrations now manually validated once against real PG; automate it).
 - [ ] **Important review items deferred to Module 2:** (a) `request_id` injection helper so `record()` callers get it automatically; (b) `audit_event.before/after` → `JSONB` on Postgres; (c) shared `db_session`/`client` test fixtures via `app.dependency_overrides` instead of poking `db_module._engine`; (d) document the transaction-boundary convention (`get_db` does not auto-commit; `record()` only flushes); (e) optional `role` CHECK constraint.
 - [ ] **Merge `module-1-foundation` → main** (pending your go-ahead).
 
