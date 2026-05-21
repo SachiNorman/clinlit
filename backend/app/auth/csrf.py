@@ -11,6 +11,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.core.settings import get_settings
+
 CSRF_COOKIE_NAME = "clinlit_csrf"
 CSRF_HEADER_NAME = "X-CSRF-Token"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -25,8 +27,8 @@ class CSRFMiddleware(BaseHTTPMiddleware):
                 response.set_cookie(
                     CSRF_COOKIE_NAME,
                     token,
-                    httponly=False,
-                    secure=False,
+                    httponly=False,  # JS reads it to echo in X-CSRF-Token header
+                    secure=get_settings().environment == "production",
                     samesite="lax",
                     max_age=60 * 60 * 24 * 7,
                 )

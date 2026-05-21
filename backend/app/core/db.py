@@ -39,10 +39,11 @@ def init_db() -> None:
 
 
 async def shutdown_db() -> None:
-    global _engine
+    global _engine, _session_factory
     if _engine is not None:
         await _engine.dispose()
         _engine = None
+    _session_factory = None
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:

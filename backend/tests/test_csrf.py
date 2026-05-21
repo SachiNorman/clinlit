@@ -36,6 +36,19 @@ async def test_post_without_csrf_token_rejected(client):
 
 
 @pytest.mark.asyncio
+async def test_csrf_rejection_still_carries_request_id(client):
+    # RequestIDMiddleware must wrap CSRFMiddleware: even a 403 from CSRF
+    # has to carry X-Request-ID so the rejection is traceable.
+    response = await client.post(
+        "/auth/register",
+        json={"email": "x@x.com", "password": "abcdefghij"},
+    )
+    assert response.status_code == 403
+    assert "X-Request-ID" in response.headers
+    assert len(response.headers["X-Request-ID"]) > 0
+
+
+@pytest.mark.asyncio
 async def test_get_sets_csrf_cookie(client):
     response = await client.get("/health")
     assert "clinlit_csrf" in response.cookies

@@ -32,9 +32,11 @@ def create_app(init_infra: bool = True) -> FastAPI:
                 await shutdown_redis()
 
     app = FastAPI(title="ClinLit", version="0.1.0", lifespan=lifespan)
-    # Middleware applies in reverse order of registration; RequestID wraps CSRF.
-    app.add_middleware(RequestIDMiddleware)
+    # Starlette add_middleware wraps from the outside in (later-added = outer).
+    # Register CSRF first so RequestID ends up outermost — every response,
+    # including CSRF 403s, must carry X-Request-ID for correlation.
     app.add_middleware(CSRFMiddleware)
+    app.add_middleware(RequestIDMiddleware)
     app.include_router(health_router)
     app.include_router(auth_router)
     return app

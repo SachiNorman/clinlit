@@ -22,7 +22,7 @@ cookie_transport = CookieTransport(
     cookie_name="clinlit_session",
     cookie_max_age=SESSION_LIFETIME_SECONDS,
     cookie_httponly=True,
-    cookie_secure=False,
+    cookie_secure=get_settings().environment == "production",
     cookie_samesite="lax",
 )
 

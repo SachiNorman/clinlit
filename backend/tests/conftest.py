@@ -1,6 +1,18 @@
+import os
+
 import pytest
 
-from app.core.settings import get_settings
+# Baseline env so import-time settings access (e.g. auth cookie_secure) succeeds
+# during collection. Per-test overrides are handled by the _clean_env fixture and
+# by tests that set their own values via monkeypatch.
+os.environ.setdefault("POSTGRES_HOST", "testhost")
+os.environ.setdefault("POSTGRES_DB", "testdb")
+os.environ.setdefault("POSTGRES_USER", "testuser")
+os.environ.setdefault("POSTGRES_PASSWORD", "testpassword")
+os.environ.setdefault("SECRET_KEY", "x" * 32)
+os.environ.setdefault("CSRF_SECRET", "y" * 32)
+
+from app.core.settings import get_settings  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
